@@ -9,7 +9,7 @@ Native macOS menu bar app (Swift, SwiftUI, AppKit, one Xcode project, no depende
 - `Decelerate/UI/` - menu bar panel, Settings window, reusable components.
 - `Scripts/` - build, install, screenshot and icon scripts.
 - `Tools/Probe/` - research probes and captured evidence; `Notes/` - acceleration research write-ups.
-- `docs/` - screenshots only. See the map's `Don't read` section before opening generated trees.
+- `docs/` - README screenshots plus the agent notes in `docs/agents/` (start with the codebase map, then the correctness audit).
 
 ## Start here
 

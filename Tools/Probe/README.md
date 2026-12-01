@@ -26,6 +26,7 @@ the original (v1) sentinel design; the shipping app no longer writes negative
 values (0 % installs a constant-gain user curve instead, see
 `../../Notes/acceleration-amount-research.md` §13). Its snapshot/restore and
 `IOHIDParamConnectType` mechanics remain the reference for the parameter layer.
+
 `HIDUseLinearScalingMouseAcceleration = 1` is mouse-only and a no-op for the
 built-in trackpad, so do not use it for the trackpad.
 
@@ -33,7 +34,7 @@ built-in trackpad, so do not use it for the trackpad.
 
 | file | purpose |
 |---|---|
-| `PointerAccelerationController.swift` | drop-in controller for the app (param-connect path, snapshot/restore/reapply) |
+| `PointerAccelerationController.swift` | historical v1 sentinel reference (parameter-connect path, snapshot/restore); not the shipping mechanism |
 | `hidprobe.swift` | research CLI: service enumeration, property dump, per-service writes, event-system-level writes, kernel param reads/writes, TCC checks |
 | `check-state.py` | read-only JSON snapshot: kernel `HIDParameters`, all service mirrors, NSGlobalDomain mouse/trackpad defaults |
 | `verify-applied.py` | read-only regression check: proves the installed user curves are attached to the *live* HID services (see below) |

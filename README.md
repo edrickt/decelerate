@@ -174,7 +174,11 @@ Diagnostics while developing:
 ./Tools/Probe/bin/hidprobe get HIDTrackpadAcceleration   # read the live parameters
 ./Tools/Probe/filterlog.sh 10 10                          # WindowServer's acceleration decisions
 python3 Tools/Probe/verify-applied.py                     # is the shaping attached to the live HID services?
+python3 Tools/Probe/verify-applied.py --self-test          # check the probe's own verdict logic
 ```
+
+The correctness audit, its fixes and the known limitations are in
+[`docs/audits/2026-12-01-code-quality-audit.md`](docs/audits/2026-12-01-code-quality-audit.md).
 
 The regression test for the UI is a build plus `--preview-*` screenshot; there
 is no unit-test target yet. The regression test for the acceleration itself is

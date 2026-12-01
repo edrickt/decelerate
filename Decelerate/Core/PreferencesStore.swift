@@ -12,7 +12,6 @@ struct PreferencesStore {
         static let mouse = "pointer.mouse"
         static let launchAtLogin = "general.launchAtLogin"
         static let showDockIcon = "general.showDockIcon"
-        static let onboardingDone = "general.onboardingDone"
         static let accelerationOriginals = "system.accelerationOriginals"
         static let accelerationWrites = "system.accelerationWrites"
         static let scrollOriginals = "system.scrollOriginals"
@@ -27,6 +26,17 @@ struct PreferencesStore {
         var result: [PointerClass: CategoryPreferences] = [:]
         result[.trackpad] = decode(Key.trackpad) ?? CategoryPreferences()
         result[.mouse] = decode(Key.mouse) ?? CategoryPreferences()
+        // Only the mouse card offers the scroll-invert toggle
+        // (`PointerClassCard`), and the documented behavior is that inverting
+        // flips the wheel while the trackpad keeps macOS's direction. A stored
+        // `invertScroll` of `true` for the trackpad can only come from a
+        // hand-edited/imported blob or an older build, so it is dropped here
+        // instead of inverting trackpad scrolling with no way to turn it back
+        // off. The stored blob is left as it is; this is the value the app uses.
+        if var trackpad = result[.trackpad] {
+            trackpad.invertScroll = false
+            result[.trackpad] = trackpad
+        }
         return result
     }
 
@@ -44,11 +54,6 @@ struct PreferencesStore {
     var showDockIcon: Bool {
         get { defaults.bool(forKey: Key.showDockIcon) }
         nonmutating set { defaults.set(newValue, forKey: Key.showDockIcon) }
-    }
-
-    var onboardingDone: Bool {
-        get { defaults.bool(forKey: Key.onboardingDone) }
-        nonmutating set { defaults.set(newValue, forKey: Key.onboardingDone) }
     }
 
     // MARK: - Snapshot of the user's original HID parameters, so Decelerate can

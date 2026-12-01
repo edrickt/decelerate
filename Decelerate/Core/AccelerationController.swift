@@ -180,7 +180,11 @@ final class AccelerationController {
             } else if let stored = loaded[key], Self.isPlausibleOriginal(stored) {
                 continue
             } else {
-                loaded[key] = Self.fallbackValue(forKey: key)
+                // Do not seed a hard-coded guess here. `originalValue` resolves
+                // an unusable entry from the live parameter first and only falls
+                // back to the guess when even that cannot be read, so the app
+                // never writes a made-up value over a good live one.
+                loaded.removeValue(forKey: key)
             }
         }
         self.originals = loaded
@@ -194,7 +198,7 @@ final class AccelerationController {
             if let stored = scrollLoaded[key], Self.isPlausibleOriginal(stored) {
                 continue
             } else {
-                scrollLoaded[key] = Self.scrollFallbackValue(forKey: key)
+                scrollLoaded.removeValue(forKey: key)
             }
         }
         self.scrollOriginals = scrollLoaded
@@ -208,6 +212,21 @@ final class AccelerationController {
     /// corrupt value 1) is not a user setting and must never be written back.
     private static func isPlausibleOriginal(_ raw: Int32) -> Bool {
         raw >= 8_192 && raw <= 196_608
+    }
+
+    /// Whether a value read from the *live* parameter dictionary may be adopted
+    /// as the user's original.
+    ///
+    /// A live read is the user's current setting by definition, so it is held to
+    /// a much weaker test than a persisted snapshot (`isPlausibleOriginal`, the
+    /// window the 1.2 corruption came from). Only values that cannot be a
+    /// tracking-speed setting at all are rejected: the negative "acceleration
+    /// disabled" sentinel, 0, and the 1-unit IOFixed value an older build
+    /// persisted as its own "original". Everything above that is kept as it is
+    /// instead of being replaced by a hard-coded guess that the app would then
+    /// write into the system and hand back on quit.
+    private static func isUsableLiveOriginal(_ raw: Int32) -> Bool {
+        raw >= 512
     }
 
     /// The HID acceleration value that matches the user's macOS tracking-speed
@@ -241,9 +260,21 @@ final class AccelerationController {
     }
 
     /// The value to hand back to macOS for a key, guaranteed to be sane.
+    ///
+    /// Resolution order: the macOS tracking-speed setting (ground truth), then a
+    /// validated persisted snapshot, then the live parameter, and only then the
+    /// hard-coded fallback. The live step matters when the user's tracking speed
+    /// is outside the persisted-snapshot window (a script or a managed profile
+    /// can set `com.apple.*.scaling` below 0.125): writing the value that is
+    /// already there is a no-op, while writing the fallback would change the
+    /// user's setting and then "restore" the guess on quit.
     private func originalValue(forKey key: String) -> Int32 {
         if let setting = Self.macOSSettingRaw(forKey: key) { return setting }
         if let raw = originals[key], Self.isPlausibleOriginal(raw) { return raw }
+        if let live = parameters.readRaw(key), Self.isUsableLiveOriginal(live) {
+            originals[key] = live
+            return live
+        }
         let derived = Self.fallbackValue(forKey: key)
         originals[key] = derived
         return derived
@@ -318,8 +349,15 @@ final class AccelerationController {
     }
 
     /// The scroll value to hand back to macOS for a key, guaranteed to be sane.
+    /// Same resolution order as `originalValue`: the live value beats the
+    /// hard-coded fallback, so a scroll parameter the user already has is not
+    /// replaced by a guess.
     private func scrollOriginalValue(forKey key: String) -> Int32 {
         if let raw = scrollOriginals[key], Self.isPlausibleOriginal(raw) { return raw }
+        if let live = parameters.readRaw(key), Self.isUsableLiveOriginal(live) {
+            scrollOriginals[key] = live
+            return live
+        }
         let derived = Self.scrollFallbackValue(forKey: key)
         scrollOriginals[key] = derived
         return derived
@@ -595,10 +633,30 @@ final class AccelerationController {
         // a device-attach callback is picked up within about a minute; a service
         // that *disappears* (the recurring revert) is still noticed within one
         // tick.
-        if appliedFingerprint != nil {
-            watchdogTicks += 1
-            let scheduledSweep = watchdogTicks % Self.watchdogFullSweepTicks == 0
-            if !scheduledSweep, shapedServicesStillPresent() { return }
+        //
+        // The gate below also keeps the two states the kernel check cannot
+        // answer from paying for an enumeration every tick: an empty shaped set
+        // (no pointer device attached, or every class native) and no accepted
+        // apply at all (the retry series, or the failure backoff that follows
+        // it, owns the repair). Both used to create a fresh client and enumerate
+        // every two seconds, which is a ~100 ms main-thread stall per tick for as
+        // long as the state lasted.
+        watchdogTicks += 1
+        let scheduledSweep = watchdogTicks % Self.watchdogFullSweepTicks == 0
+        // An explicit reason is the app becoming active: the user is looking at
+        // the status, so one immediate check is worth the cost. The periodic
+        // tick never bypasses the gate.
+        let forced = reason != nil
+
+        if !forced {
+            switch appliedFingerprint {
+            case .some(let shaped) where !shaped.isEmpty:
+                if !scheduledSweep, shapedServicesStillPresent() { return }
+            case .some:
+                guard scheduledSweep else { return }
+            case .none:
+                guard Date().timeIntervalSince(lastAttemptAt) >= Self.watchdogFailureBackoff else { return }
+            }
         }
 
         // A state change is either a removed shaped service or a scheduled
@@ -606,6 +664,8 @@ final class AccelerationController {
         // connection: a client created earlier can keep returning service
         // objects macOS has already replaced, and "the client cannot see the
         // new service" is exactly how a reverted pointer stays unnoticed.
+        let shapedCount = appliedFingerprint.map(\.count).map(String.init) ?? "nil"
+        DebugLog.write("watchdog: enumerating (shaped=\(shapedCount))")
         bridge.refresh()
         let live = bridge.pointerServiceFingerprint()
         guard live != appliedFingerprint else { return }
@@ -814,9 +874,6 @@ final class AccelerationController {
                     rejected = true
                     needsRetry = true
                 }
-                if classServices.isEmpty, retryMissingClasses.contains(pointerClass) {
-                    needsRetry = true
-                }
                 continue
             }
 
@@ -921,6 +978,16 @@ final class AccelerationController {
         // path does not need the IOHIDSystem parameter connection, so a failed
         // parameter reopen cannot leave the pointer shaped.
         let services = bridge.pointerServices()
+        // A shaped fingerprint plus an empty enumeration is the dead-client
+        // signal the watchdog reports as "the HID event system returned no
+        // pointer services", not a Mac without pointing devices. Without the
+        // service objects the cached user curves cannot be cleared, so this
+        // restore did not happen: keep the snapshot for the next launch instead
+        // of dropping the only data that can repair the pointer.
+        if services.isEmpty, let shaped = appliedFingerprint, !shaped.isEmpty {
+            rejected = true
+            DebugLog.write("restore: event system enumerated no services while \(shaped.count) were shaped")
+        }
         for service in services {
             if !clearOverrides(on: [service]) { rejected = true }
             if !clearScrollOverrides(on: [service]) { rejected = true }
@@ -1064,7 +1131,12 @@ final class AccelerationController {
     ) -> (rejected: Bool, needsRetry: Bool) {
         let amount = category.scrollAccelerationAmount
         let speed = category.scrollSpeedMultiplier
-        let invert = category.invertScroll
+        // Inverting flips the wheel by installing a constant negative-gain scroll
+        // curve, which only ever exists on the mouse services: the mouse card is
+        // the only place the toggle is offered, and the documented behavior is
+        // that the trackpad keeps macOS's direction. Gating it here keeps a stale
+        // or hand-edited preference from inverting the whole trackpad.
+        let invert = pointerClass == .mouse && category.invertScroll
         // Only the class's own type key is a shaping target. A key another
         // attached class resolves to (including the machine-wide generic key)
         // is skipped so this class's setting can never move the other device.
@@ -1238,7 +1310,10 @@ final class AccelerationController {
     private func captureScrollOriginalsIfNeeded() {
         var captured = false
         for key in Self.managedScrollKeys {
-            guard let raw = parameters.readRaw(key), Self.isPlausibleOriginal(raw) else { continue }
+            // A live read is the user's current setting, so it is only rejected
+            // when it cannot be a scroll-acceleration value at all (see
+            // `isUsableLiveOriginal`).
+            guard let raw = parameters.readRaw(key), Self.isUsableLiveOriginal(raw) else { continue }
             // Never mistake Decelerate's own applied value for the user's
             // original.
             if scrollLastWritten[key] == raw { continue }
@@ -1306,8 +1381,8 @@ final class AccelerationController {
         // No plausibility floor here: small amounts must interpolate near the
         // table's identity entry, and flooring at 8192 froze the whole
         // 0-18% slider range at one value. Scaled writes are still fenced off
-        // from the snapshot (implausible reads are never adopted as originals,
-        // and lastWritten marks our own output).
+        // from the snapshot (`lastWritten` marks our own output, and a live
+        // value at or below 512 is never adopted as an original).
         let scaled = max(1, Int32((Double(base) * amount).rounded()))
         // Scaling can only reduce the index, never raise it.
         return write(key, min(scaled, base))
@@ -1318,7 +1393,11 @@ final class AccelerationController {
     private func captureOriginalsIfNeeded() {
         var captured = false
         for key in Self.managedKeys {
-            guard let raw = parameters.readRaw(key), Self.isPlausibleOriginal(raw) else { continue }
+            // A live read is the user's current setting, so it is only rejected
+            // when it cannot be a tracking-speed value at all (see
+            // `isUsableLiveOriginal`). The strict window is for persisted
+            // snapshots, which is where the v1.2 corruption came from.
+            guard let raw = parameters.readRaw(key), Self.isUsableLiveOriginal(raw) else { continue }
             // Never mistake Decelerate's own applied value for the user's
             // original. For table-based devices the live parameter is our
             // scaled write; capturing it would compound the scaling on every
@@ -1463,21 +1542,6 @@ final class AccelerationController {
         let mouseScroll = parameters.readRaw(HIDPropertyKey.mouseScrollAcceleration)
         return "Trackpad: \(describe(trackpad)) · Mouse: \(describe(mouse))" +
             "\nScroll — Trackpad: \(describe(trackpadScroll)) · Mouse: \(describe(mouseScroll))"
-    }
-
-    /// Live view of the pointer services Decelerate can shape (diagnostics).
-    var serviceSummary: [String] {
-        bridge.pointerServices().map { service in
-            let representation: String
-            if service.hasNativeCurves {
-                representation = "parametric curves"
-            } else if service.hasAccelerationTable {
-                representation = "acceleration table"
-            } else {
-                representation = "unknown encoding"
-            }
-            return "\(service.product): \(representation)"
-        }
     }
 }
 

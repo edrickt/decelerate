@@ -7,9 +7,12 @@ import Foundation
 /// The math mirrors Apple's `IOHIDPointerScrollFilter` /
 /// `IOHIDParametricAcceleration` (see `Notes/acceleration-amount-research.md`):
 ///
-///     gain(v) = GainLinear + GainParabolic²·v + GainCubic³·v² + GainQuartic⁴·v³
+///     gain(v) = GainLinear + (GainParabolic·v)² + (GainCubic·v)³ + (GainQuartic·v)⁴
 ///
 /// for the first segment (device velocity is normalised by `resolution/rate`).
+/// Each coefficient multiplies the velocity *before* the power is taken, so
+/// scaling `GainParabolic` by √s scales its contribution by s. That is why the
+/// per-coefficient speed factors below are `s, √s, ∛s, ⁴√s`, not all `s`.
 /// `GainLinear = 1.0` is the physical 1:1 identity; the fully accelerated path
 /// with no curve installed produces the same movement, so 1.0 is the correct
 /// zero-acceleration base. Blending from that identity (f = 0) to the device's

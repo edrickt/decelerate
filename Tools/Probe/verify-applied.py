@@ -22,11 +22,13 @@ Usage
     python3 Tools/Probe/verify-applied.py                # last 180 minutes
     python3 Tools/Probe/verify-applied.py --minutes 30   # shorter log window
     python3 Tools/Probe/verify-applied.py --verbose
+    python3 Tools/Probe/verify-applied.py --self-test    # offline check of the verdicts
 
 Exit codes
 ----------
     0  every shaping class is attached to the live services
-    1  a class is shaping but the live service has no curve (the bug)
+    1  a class is shaping but the live service has no curve (the bug); this wins
+       over an inconclusive class, so a real failure is never masked
     2  inconclusive: no log evidence for a live service, or preferences/probe
        are missing
 
@@ -43,6 +45,10 @@ import plistlib
 import re
 import subprocess
 import sys
+from collections.abc import Callable
+
+# Reads one live HID parameter by key, or None when it cannot be read.
+ParamReader = Callable[[str], "int | None"]
 
 DOMAIN = "com.decelerate.app"
 PROBE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "hidprobe")
@@ -77,6 +83,16 @@ FALLBACK_ORIGINALS = {
     "HIDTrackpadScrollAcceleration": 20_480,
     "HIDMouseScrollAcceleration": 20_480,
 }
+# Must mirror `CategoryPreferences()` in Decelerate/Core/PointerSettings.swift. The
+# app does not write `pointer.*` until the user moves a slider, so a fresh install
+# has no stored preference at all and these defaults are what is actually applied.
+CATEGORY_DEFAULTS = {
+    "amount": 0.5,
+    "speed": 1.5,
+    "scroll_amount": 1.0,
+    "scroll_speed": 1.0,
+    "invert": False,
+}
 
 
 def run(command: list[str]) -> subprocess.CompletedProcess:
@@ -95,12 +111,21 @@ def exported_preferences() -> dict:
     preferences = {}
     for key, value in raw.items():
         if isinstance(value, (bytes, bytearray)):
-            try:
-                value = json.loads(bytes(value).decode("utf-8"))
-            except Exception:
+            decoded = decode_preference_payload(value)
+            if decoded is None:
                 continue
+            value = decoded
         preferences[key] = value
     return preferences
+
+
+def decode_preference_payload(value: bytes | bytearray) -> dict | None:
+    """One stored JSON blob, or None when it is not a readable payload."""
+    try:
+        decoded = json.loads(bytes(value).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return decoded if isinstance(decoded, dict) else None
 
 
 def live_services() -> list[dict]:
@@ -155,17 +180,28 @@ def filter_events(minutes: int) -> dict[int, dict]:
 
 
 def categories(preferences: dict) -> dict[str, dict]:
-    """Per-class preferences, defaulted the way CategoryPreferences defaults."""
+    """Per-class preferences, defaulted the way CategoryPreferences defaults.
+
+    The defaults matter: `AppState` starts from `CategoryPreferences()` and only
+    writes a class to UserDefaults when the user changes it, so a fresh install
+    has no `pointer.*` key while the app is already shaping 50 % at 1.5x. Using
+    1.0/1.0 here made the probe report "nothing is being shaped" for exactly the
+    default configuration.
+    """
     result = {}
     for pointer_class in ("trackpad", "mouse"):
         stored = preferences.get(f"pointer.{pointer_class}")
         stored = stored if isinstance(stored, dict) else {}
         result[pointer_class] = {
-            "amount": float(stored.get("accelerationAmount", 1.0)),
-            "speed": float(stored.get("speedMultiplier", 1.0)),
-            "scroll_amount": float(stored.get("scrollAccelerationAmount", 1.0)),
-            "scroll_speed": float(stored.get("scrollSpeedMultiplier", 1.0)),
-            "invert": bool(stored.get("invertScroll", False)),
+            "amount": float(stored.get("accelerationAmount", CATEGORY_DEFAULTS["amount"])),
+            "speed": float(stored.get("speedMultiplier", CATEGORY_DEFAULTS["speed"])),
+            "scroll_amount": float(
+                stored.get("scrollAccelerationAmount", CATEGORY_DEFAULTS["scroll_amount"])
+            ),
+            "scroll_speed": float(
+                stored.get("scrollSpeedMultiplier", CATEGORY_DEFAULTS["scroll_speed"])
+            ),
+            "invert": bool(stored.get("invertScroll", CATEGORY_DEFAULTS["invert"])),
         }
     return result
 
@@ -210,25 +246,51 @@ def missing_reason(service: dict, events: dict, kind: str) -> str:
     return "no curve ever written for this service"
 
 
-def check_pointer(pointer_class: str, services: list[dict], events: dict, originals: dict) -> tuple[str, str]:
+def check_pointer(
+    pointer_class: str,
+    category: dict,
+    services: list[dict],
+    events: dict,
+    originals: dict,
+    param_reader: ParamReader | None = None,
+) -> tuple[str, str]:
+    param_reader = param_reader or live_parameter
     missing, unknown = curve_missing(services, events, "pointer")
     if not missing and not unknown:
         return "ok", "curve attached to " + ", ".join(s["hex"] for s in services)
-    if unknown:
-        return "unknown", "no filter log history for " + ", ".join(s["hex"] for s in services)
     # The table route shapes by scaling the acceleration index instead of
     # installing a curve, and only applies to services without parametric curves.
+    # It is checked before the log-history verdict: the scaled index proves the
+    # shaping even when no filter log line for this service survived the window.
     if all(service["pointer_curves"] is False for service in services):
         for key in POINTER_KEYS[pointer_class]:
-            live = live_parameter(key)
+            live = param_reader(key)
             base = originals.get(key, FALLBACK_ORIGINALS.get(key, 0))
-            if live is not None and base and live != base:
+            # The app only ever scales the index down, so a value above the base
+            # is not evidence of its work.
+            if live is not None and base and live < base:
                 return "ok", f"index scaled {key}={live} (base {base}): table route"
+        # Speed cannot be applied on the table path (the user curve that would
+        # carry it would replace the table's own interpolation). The app
+        # documents this, so a shaped class with nothing scaled is only a real
+        # failure when the acceleration amount asked for a scaled index.
+        if category["amount"] >= 0.995 and abs(category["speed"] - 1.0) >= 0.01:
+            return "ok", "table-only device: Speed is inert at 100% (documented)"
+    if unknown:
+        return "unknown", "no filter log history for " + ", ".join(s["hex"] for s in services)
     detail = "; ".join(f"{s['hex']}: {missing_reason(s, events, 'pointer')}" for s in missing)
     return "fail", detail
 
 
-def check_scroll(pointer_class: str, category: dict, services: list[dict], events: dict, originals: dict) -> tuple[str, str]:
+def check_scroll(
+    pointer_class: str,
+    category: dict,
+    services: list[dict],
+    events: dict,
+    originals: dict,
+    param_reader: ParamReader | None = None,
+) -> tuple[str, str]:
+    param_reader = param_reader or live_parameter
     missing, unknown = curve_missing(services, events, "scroll")
     if not missing and not unknown:
         return "ok", "scroll curve attached to " + ", ".join(s["hex"] for s in services)
@@ -244,7 +306,7 @@ def check_scroll(pointer_class: str, category: dict, services: list[dict], event
     )
     if table_route:
         for key in SCROLL_KEYS[pointer_class]:
-            live = live_parameter(key)
+            live = param_reader(key)
             base = originals.get(key, FALLBACK_ORIGINALS.get(key, 0))
             if live is not None and base and live < base:
                 return "ok", f"scroll index scaled {key}={live} (base {base})"
@@ -252,11 +314,165 @@ def check_scroll(pointer_class: str, category: dict, services: list[dict], event
     return "fail", detail
 
 
+def verdict_for(statuses: list[str]) -> int:
+    """Exit code for the per-class verdicts: a real failure is never masked.
+
+    "fail" has to dominate "unknown": reporting INCONCLUSIVE (2) when one class
+    definitely lost its shaping is how this check used to hide the silent-revert
+    bug it exists to detect. The precedence is explicit rather than a numeric
+    maximum, because the exit codes are not ordered (2 > 1, yet 1 is the more
+    severe verdict).
+    """
+    if any(status == "fail" for status in statuses):
+        return 1
+    if any(status == "unknown" for status in statuses):
+        return 2
+    return 0
+
+
+def run_self_test() -> int:
+    """Offline assertions over the verdict logic. No HID, log or defaults access.
+
+    The probe is the project's only regression check, so its own decisions need a
+    check that does not depend on the machine's live state: the exit-code
+    precedence (a confirmed failure must not be masked by an inconclusive class)
+    and the table-route interpretation are easy to break while editing.
+    """
+    failures: list[str] = []
+
+    def expect(name: str, actual: object, expected: object) -> None:
+        if actual != expected:
+            failures.append(f"{name}: expected {expected!r}, got {actual!r}")
+
+    def service(hex_id: str, pointer_curves: bool = False, scroll_curves: bool = False) -> dict:
+        return {
+            "class": "mouse",
+            "id": int(hex_id, 16),
+            "hex": hex_id,
+            "pointer_curves": pointer_curves,
+            "scroll_curves": scroll_curves,
+        }
+
+    def history(hex_id: str, kind: str | None = None, state: str = "installed") -> dict:
+        """Log evidence for one service: the init line always, a curve only when asked."""
+        entry: dict = {"init": 1}
+        if kind is not None:
+            entry[kind] = (5, state)
+        return {int(hex_id, 16): entry}
+
+    def category(**overrides: object) -> dict:
+        result = dict(CATEGORY_DEFAULTS)
+        result.update(overrides)
+        return result
+
+    def reader(scaled: bool):
+        """Live parameter reader keyed by the real key, order-aware like the app."""
+
+        def read(key: str) -> int | None:
+            fallback = FALLBACK_ORIGINALS.get(key, 0)
+            return fallback // 2 if scaled else fallback
+
+        return read
+
+    # 1. A curve written after the service existed proves the shaping.
+    curved = service("0x10", pointer_curves=True)
+    expect(
+        "attached curve",
+        check_pointer(
+            "mouse", category(), [curved], history("0x10", kind="pointer"), {}, reader(scaled=False)
+        )[0],
+        "ok",
+    )
+
+    # 2. A fail plus an unrelated unknown is still a failure.
+    expect("fail dominates unknown", verdict_for(["fail", "unknown"]), 1)
+    expect("fail plus ok", verdict_for(["ok", "fail"]), 1)
+
+    # 3. Only unknown history is inconclusive.
+    table_only = service("0x11")
+    expect("unknown only", verdict_for(["unknown"]), 2)
+    expect(
+        "no log history",
+        check_pointer("mouse", category(amount=0.5), [table_only], {}, {}, lambda _: None)[0],
+        "unknown",
+    )
+
+    # 4. Everything attached passes.
+    expect("all ok", verdict_for(["ok", "ok"]), 0)
+    expect("no classes", verdict_for([]), 0)
+
+    # 5. A table-only device at an intermediate amount must have scaled the index.
+    #    No curve is installed on that path, so the log only holds the init line.
+    table_history = history("0x11")
+    expect(
+        "table route scaled",
+        check_pointer("mouse", category(amount=0.5), [table_only], table_history, {}, reader(scaled=True))[0],
+        "ok",
+    )
+    expect(
+        "table route unscaled",
+        check_pointer("mouse", category(amount=0.5), [table_only], table_history, {}, reader(scaled=False))[0],
+        "fail",
+    )
+
+    # 6. Speed is inert on the table path at 100 %, which the app documents.
+    expect(
+        "table route inert speed",
+        check_pointer(
+            "mouse", category(amount=1.0, speed=1.5), [table_only], table_history, {}, reader(scaled=False)
+        )[0],
+        "ok",
+    )
+
+    # 7. Scroll: the table route applies at 1x without inversion, again with no curve.
+    expect(
+        "scroll table route",
+        check_scroll(
+            "mouse",
+            category(scroll_amount=0.5),
+            [table_only],
+            history("0x11"),
+            {},
+            reader(scaled=True),
+        )[0],
+        "ok",
+    )
+
+    # 8. A cleared curve is a failure, not an attached one.
+    expect(
+        "cleared curve",
+        check_pointer(
+            "mouse",
+            category(),
+            [curved],
+            history("0x10", kind="pointer", state="cleared"),
+            {},
+            reader(scaled=False),
+        )[0],
+        "fail",
+    )
+
+    if failures:
+        for failure in failures:
+            print(f"self-test FAILED: {failure}")
+        return 1
+    print("self-test: PASS (verdict precedence and table-route cases)")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--minutes", type=int, default=180, help="filter log window in minutes (default 180)")
     parser.add_argument("--verbose", action="store_true", help="print per-service log evidence")
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="check the verdict and table-route logic offline (no HID/log access)",
+    )
     arguments = parser.parse_args()
+
+    if arguments.self_test:
+        return run_self_test()
 
     preferences = exported_preferences()
     if not preferences:
@@ -282,7 +498,7 @@ def main() -> int:
             f"scroll-curves={'yes' if service['scroll_curves'] else 'no '}"
         )
 
-    verdict = 0
+    verdict_statuses: list[str] = []
     for pointer_class in ("trackpad", "mouse"):
         category = per_class[pointer_class]
         class_services = [service for service in services if service["class"] == pointer_class]
@@ -294,17 +510,16 @@ def main() -> int:
                 print(f"{pointer_class} {kind:7s}: skip    no device of this class attached")
                 continue
             if kind == "pointer":
-                status, detail = check_pointer(pointer_class, class_services, events, originals)
+                status, detail = check_pointer(pointer_class, category, class_services, events, originals)
             else:
                 status, detail = check_scroll(pointer_class, category, class_services, events, originals)
             print(f"{pointer_class} {kind:7s}: {status.upper():7s} {detail}")
-            if status == "fail":
-                verdict = max(verdict, 1)
-            elif status == "unknown":
-                verdict = max(verdict, 2)
+            verdict_statuses.append(status)
             if arguments.verbose:
                 for service in class_services:
                     print(f"    {service['hex']}: {events.get(service['id'], {})}")
+
+    verdict = verdict_for(verdict_statuses)
 
     if verdict == 0:
         print("PASS: every shaped class is attached to the live HID services")

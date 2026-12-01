@@ -1,13 +1,20 @@
 // PointerAccelerationController.swift
-// Drop-in pointer-acceleration override used by Decelerate (macOS 13+/26).
-// Verified on macOS 26.0.1 (build 25A362), Apple M-series.
+// HISTORICAL RESEARCH REFERENCE — NOT THE SHIPPING MECHANISM.
 //
-// Mechanism: IOHIDSystem's kernel-global parameter dictionary. Writing a negative
-// IOFixed value to "HIDTrackpadAcceleration" / "HIDMouseAcceleration" makes
-// IOHIDPointerScrollFilter install no acceleration curve at all, so raw HID deltas
-// pass through unchanged, giving exact 1:1 linear pointer movement for the built-in
-// trackpad and for mice. This is the macOS equivalent of turning off
-// "Enhance pointer precision" in Windows.
+// This is the original (v1) sentinel design, kept because it is the cleanest working
+// demonstration of the IOHIDParamConnectType layer: connecting to IOHIDSystem, reading
+// the current IOFixed values, writing them back, and re-applying after wake.
+//
+// The shipping app does NOT write negative values. Since 1.2 it installs a constant-gain
+// per-service user curve (`UserPointerAccelCurvesKey`) at 0 %, a blended native curve in
+// between, and clears the override at 100 %. See `Notes/acceleration-amount-research.md`
+// section 13 and `Decelerate/Core/AccelerationController.swift`; trust those, not this file,
+// when changing the apply path.
+//
+// Mechanism documented below (historical): writing a negative IOFixed value to
+// "HIDTrackpadAcceleration" / "HIDMouseAcceleration" makes IOHIDPointerScrollFilter
+// install no acceleration curve at all, so raw HID deltas pass through unchanged.
+// Verified on macOS 26.0.1 (build 25A362), Apple M-series.
 //
 // API: IOHIDParamConnectType (public, deprecated but exported):
 //   IORegistryEntryFromPath(kIOMainPortDefault, "IOService:/IOResources/IOHIDSystem")

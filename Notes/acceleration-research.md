@@ -46,7 +46,10 @@ write("HIDTrackpadAcceleration", originalTrackpad!)
 write("HIDMouseAcceleration",    originalMouse!)
 ```
 
-Ready-to-drop-in, compiling version: `Tools/Probe/PointerAccelerationController.swift`.
+Ready-to-drop-in, compiling version of this historical v1 design:
+`Tools/Probe/PointerAccelerationController.swift`. It is kept as the parameter-layer
+reference only — the shipping app does not write the negative sentinel (see
+`acceleration-amount-research.md` §13).
 
 Why this works (Apple's own code): `IOHIDPointerScrollFilter` computes
 `_pointerAcceleration` from the type-specific key (`HIDTrackpadAcceleration` for the
