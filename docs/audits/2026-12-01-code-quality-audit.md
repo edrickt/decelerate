@@ -11,6 +11,7 @@
 |---|---|
 | Repository | `/Users/etm1air/Files/Github/decelerate` |
 | Commit audited | `9329287` on `main` ("Release 1.5.1: audit remediation (1.5.1)"), tree clean at audit start |
+| Fixes released in | 1.5.2, tag `v1.5.2` (`336a97f`) |
 | Build | `./Scripts/build.sh` (Debug) and `./Scripts/build.sh Release` → exit 0. Only `xcodebuild: WARNING: Using the first of multiple matching destinations`; no `warning:` lines. Whole-module `swiftc -parse-as-library -typecheck` over all 18 Swift files → 0 errors, 0 warnings |
 | Test target | **None.** `xcodebuild -list` reports one target, two configurations, one scheme, no XCTest files |
 | LOC in scope | 4,331 Swift lines under `Decelerate/` (18 files), plus `Scripts/` and `Tools/Probe/` |

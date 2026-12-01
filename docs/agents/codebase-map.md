@@ -1,6 +1,6 @@
 # decelerate codebase map
 
-Verified against `9329287` (1.5.1) plus the audit fixes released in 1.5.2, recorded in `docs/audits/2026-12-01-code-quality-audit.md`. Native macOS menu-bar app: Swift 5, SwiftUI plus AppKit, one Xcode project, no package manager or third-party dependencies. Entry point is `Decelerate/App/DecelerateApp.swift` (`@main`). Learn `AccelerationController` first: it owns every system change that controls pointer acceleration, including snapshot and restore.
+Verified against `336a97f` (1.5.2). Native macOS menu-bar app: Swift 5, SwiftUI plus AppKit, one Xcode project, no package manager or third-party dependencies. Entry point is `Decelerate/App/DecelerateApp.swift` (`@main`). Learn `AccelerationController` first: it owns every system change that controls pointer acceleration, including snapshot and restore.
 
 Maintenance: after adding, moving, or deleting a source file, update the File index and bump `Verified against` to the commit you checked.
 
