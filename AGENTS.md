@@ -28,7 +28,7 @@ There is no test target (`xcodebuild -list` shows only the app). Verification is
 ```sh
 ./Scripts/build.sh                 # Debug build, stages dist/Decelerate.app
 ./Scripts/build.sh Release run     # Release build, stage, launch
-./Scripts/install.sh               # Release build, install to ~/Applications
+./Scripts/install.sh               # Release build, install to /Applications, launch
 ```
 
 Preview UI without the menu bar:

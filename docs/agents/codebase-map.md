@@ -135,7 +135,7 @@ The real verification path is build plus a manual run plus the research probes:
 `Scripts/`
 
 - `Scripts/build.sh` - `xcodebuild` Debug/Release and stage into `dist/`.
-- `Scripts/install.sh` - build Release and install to the user's Applications folder or `/Applications` with `--system`.
+- `Scripts/install.sh` - build Release and install to `/Applications`, or to the user's Applications folder with `--user`.
 - `Scripts/windowshot.swift` - capture one app window to PNG via `screencapture`.
 - `Scripts/generate-icon.py` - regenerate the asset-catalog app icon with Pillow.
 

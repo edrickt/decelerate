@@ -110,8 +110,12 @@ locally built copy launches without a Gatekeeper prompt.
 ## Install
 
 ```sh
-./Scripts/install.sh          # builds Release, installs to ~/Applications, launches
+./Scripts/install.sh          # builds Release, installs to /Applications, launches
+./Scripts/install.sh --user   # installs to ~/Applications instead (no admin)
 ```
+
+The script quits the running copy, builds, replaces both possible install
+locations so only one copy of the bundle exists, and launches the new build.
 
 Then enable **Launch at login** in Decelerate's settings so it starts with your
 Mac. (macOS will list it under System Settings → General → Login Items.)
@@ -144,7 +148,8 @@ Click the cursor icon in the menu bar:
 ## Uninstall
 
 1. Quit Decelerate (this restores pointer acceleration).
-2. Move `Decelerate.app` to the Trash.
+2. Move `Decelerate.app` from `/Applications` (or `~/Applications` with
+   `--user`) to the Trash.
 3. Optionally remove preferences: `defaults delete com.decelerate.app`
 
 ## Development
